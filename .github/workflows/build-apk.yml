@@ -68,8 +68,12 @@ jobs:
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
             echo "name=Fierro & Barro ${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=latest" >> "$GITHUB_OUTPUT"
-            echo "name=Fierro & Barro (Última versión)" >> "$GITHUB_OUTPUT"
+            APP_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            if [ -z "$APP_VER" ]; then
+              APP_VER="1.1"
+            fi
+            echo "tag=v${APP_VER}" >> "$GITHUB_OUTPUT"
+            echo "name=Fierro & Barro v${APP_VER} (Humo volumétrico + VFX)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish APK to GitHub Releases
@@ -78,12 +82,12 @@ jobs:
           tag_name: ${{ steps.rel_tag.outputs.tag }}
           name: ${{ steps.rel_tag.outputs.name }}
           body: |
-            Descarga directa del APK instalable de **Fierro & Barro**.
+            Nueva versión de **Fierro & Barro** con humo volumétrico (escape diésel, polvo de neumáticos, vapor en agua y chimeneas industriales), iluminación dinámica, huellas, ondas en agua, haces de faros, clima por pista, humedad dinámica y efectos cinemáticos.
 
             1. Descarga **`Fierro-y-Barro.apk`** desde la sección **Assets**.
-            2. Ábrelo en tu móvil Android y permite instalar apps desconocidas si te lo pide.
+            2. Ábrelo en tu móvil Android e instala/actualiza la app.
           files: Fierro-y-Barro.apk
-          make_latest: true
+          make_latest: 'true'
           draft: false
           prerelease: false
         env:

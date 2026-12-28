@@ -64,7 +64,11 @@ class Particle3D(
     var r: Float = 0.4f,
     var g: Float = 0.25f,
     var b: Float = 0.14f,
-    var alpha: Float = 0.8f
+    var alpha: Float = 0.8f,
+    var kind: Int = 0, // 0=mud clod, 1=diesel smoke, 2=tire dust plume, 3=water steam, 4=industrial silo smoke
+    var rot: Float = 0f,
+    var vRot: Float = 0f,
+    var seed: Float = 0f
 )
 
 class TireTrackSeg(
@@ -256,7 +260,7 @@ class TruckPhysicsEngine(
     private val onHudUpdate: (GameHudSnapshot) -> Unit
 ) {
     val input = TruckInput()
-    val particles = Array(180) { Particle3D() }
+    val particles = Array(240) { Particle3D() }
     val tireTracks = Array(160) { TireTrackSeg() }
     val waterRipples = Array(48) { WaterRipple() }
     val weatherParticles = Array(96) { WeatherParticle() }
@@ -265,6 +269,7 @@ class TruckPhysicsEngine(
     private var trackCursor = 0
     private var rippleCursor = 0
     private var dropCursor = 0
+    private var smokeEmitAccum = 0f
     private var weatherInitialized = false
     private val rng = Random(1337)
     @Volatile var speedNorm: Float = 0f
@@ -324,10 +329,13 @@ class TruckPhysicsEngine(
         camLookZ = 0f
         speedNorm = 0f
         cameraShakeNorm = 0f
+        for (p in particles) p.active = false
         for (tt in tireTracks) tt.active = false
         for (wr in waterRipples) wr.active = false
         for (ld in lensDroplets) ld.active = false
+        smokeEmitAccum = 0f
         weatherInitialized = false
+        seedGarageAmbientSmoke()
         audio.updateEngine(0.18f, false, 0f)
     }
 
@@ -350,6 +358,7 @@ class TruckPhysicsEngine(
         for (tt in tireTracks) tt.active = false
         for (wr in waterRipples) wr.active = false
         for (ld in lensDroplets) ld.active = false
+        smokeEmitAccum = 0f
         weatherInitialized = false
 
         trucks.clear()
@@ -473,10 +482,11 @@ class TruckPhysicsEngine(
                 camLookY = 1.25f
                 camLookZ = 0f
                 p.wheelSpin = 0f
-                if (rng.nextFloat() < dt * 8f) {
+                if (rng.nextFloat() < dt * 7.5f) {
                     spawnExhaust(p, 0.45f)
                 }
             }
+            emitAmbientSiloSmoke(dt)
             updateParticles(dt)
             updateWeather(dt)
             updateLensDroplets(dt)
@@ -523,6 +533,7 @@ class TruckPhysicsEngine(
                 if (rng.nextFloat() < dt * 6f) spawnExhaust(t, 0.5f)
                 t.syncCargoWorldTransforms()
             }
+            emitAmbientSiloSmoke(dt)
             updateParticles(dt)
             return
         }
@@ -543,6 +554,7 @@ class TruckPhysicsEngine(
         }
 
         resolveTruckCollisions()
+        emitAmbientSiloSmoke(dt)
         updateParticles(dt)
         updateVfxPools(dt)
 
@@ -817,11 +829,14 @@ class TruckPhysicsEngine(
         // Update independent cargo bodies on bed & falling!
         stepCargoBodies(t, dt)
 
-        // Particles: mud spray & diesel exhaust
+        // Particles: mud spray, tire dust/water steam & dual-stack volumetric diesel exhaust
         if (onGround && t.speed > 4f && rng.nextFloat() < dt * (8f + t.mudFactor * 26f)) {
             spawnMudSpray(t)
         }
-        if (rng.nextFloat() < dt * (6f + throttle * 14f)) {
+        if (onGround && t.speed > 4.2f && rng.nextFloat() < dt * (6f + (t.speed / 12f).coerceAtMost(1.8f) * 8f)) {
+            spawnTireSmoke(t, isWater = t.inWater)
+        }
+        if (rng.nextFloat() < dt * (7f + throttle * 14f)) {
             spawnExhaust(t, throttle)
         }
 
@@ -1085,29 +1100,139 @@ class TruckPhysicsEngine(
         p.g = 0.30f - t.mudFactor * 0.16f
         p.b = 0.16f - t.mudFactor * 0.08f
         p.alpha = 0.85f
+        p.kind = 0
+        p.rot = 0f
+        p.vRot = 0f
+        p.seed = rng.nextFloat() * 19f
+    }
+
+    private fun spawnTireSmoke(t: TruckEntity, isWater: Boolean) {
+        val side = if (rng.nextBoolean()) -1f else 1f
+        val p = particles[particleCursor]
+        particleCursor = (particleCursor + 1) % particles.size
+        val rx = cos(t.yaw); val rz = sin(t.yaw)
+        val fx = sin(t.yaw); val fz = -cos(t.yaw)
+        p.active = true
+        p.x = t.x + rx * side * 1.12f - fx * 1.9f + (rng.nextFloat() - 0.5f) * 0.35f
+        p.y = t.y + 0.55f + rng.nextFloat() * 0.25f
+        p.z = t.z + rz * side * 1.12f - fz * 1.9f + (rng.nextFloat() - 0.5f) * 0.35f
+        p.vx = t.vx * 0.14f - fx * (1.2f + rng.nextFloat() * 1.4f) + rx * side * (0.4f + rng.nextFloat() * 0.9f)
+        p.vy = 0.85f + rng.nextFloat() * 1.15f
+        p.vz = t.vz * 0.14f - fz * (1.2f + rng.nextFloat() * 1.4f) + rz * side * (0.4f + rng.nextFloat() * 0.9f)
+        p.life = 0f
+        p.rot = rng.nextFloat() * 6.283f
+        p.vRot = (rng.nextFloat() - 0.5f) * 1.1f
+        p.seed = rng.nextFloat() * 23f
+        if (isWater) {
+            p.kind = 3
+            p.size = 1.05f + rng.nextFloat() * 0.55f
+            p.maxLife = 1.15f + rng.nextFloat() * 0.55f
+            p.r = 0.86f; p.g = 0.82f; p.b = 0.78f
+            p.alpha = 0.52f
+        } else {
+            p.kind = 2
+            p.size = 1.15f + t.mudFactor * 0.45f + rng.nextFloat() * 0.45f
+            p.maxLife = 1.35f + rng.nextFloat() * 0.65f
+            // Warm ochre quarry dust or damp swamp mist
+            val dm = t.mudFactor * 0.24f
+            p.r = 0.68f - dm
+            p.g = 0.52f - dm * 0.9f
+            p.b = 0.36f - dm * 0.75f
+            p.alpha = 0.48f
+        }
     }
 
     private fun spawnExhaust(t: TruckEntity, throttle: Float) {
+        val rx = cos(t.yaw); val rz = sin(t.yaw)
+        val fx = sin(t.yaw); val fz = -cos(t.yaw)
+        // Alternate or burst from both chrome diesel stacks (x = ±0.95, y = 3.06, local z = -0.35)
+        val sides = if (throttle > 0.65f && rng.nextFloat() < 0.45f) floatArrayOf(-0.95f, 0.95f) else floatArrayOf(if (rng.nextBoolean()) -0.95f else 0.95f)
+        for (side in sides) {
+            val p = particles[particleCursor]
+            particleCursor = (particleCursor + 1) % particles.size
+            p.active = true
+            p.x = t.x + rx * side + fx * 0.35f + (rng.nextFloat() - 0.5f) * 0.14f
+            p.y = t.y + 3.08f
+            p.z = t.z + rz * side + fz * 0.35f + (rng.nextFloat() - 0.5f) * 0.14f
+            p.vx = t.vx * 0.22f + (rng.nextFloat() - 0.5f) * 0.85f
+            p.vy = 2.05f + throttle * 1.65f + rng.nextFloat() * 0.6f
+            p.vz = t.vz * 0.22f + (rng.nextFloat() - 0.5f) * 0.85f
+            p.size = 0.68f + throttle * 0.42f + rng.nextFloat() * 0.18f
+            p.life = 0f
+            p.maxLife = 1.45f + rng.nextFloat() * 0.75f
+            // Rich diesel soot under hard throttle, warmer grey-smoke at idle
+            val soot = throttle.coerceIn(0f, 1f) * 0.14f
+            p.r = 0.34f - soot
+            p.g = 0.31f - soot
+            p.b = 0.30f - soot
+            p.alpha = 0.48f + throttle * 0.22f
+            p.kind = 1
+            p.rot = rng.nextFloat() * 6.283f
+            p.vRot = (rng.nextFloat() - 0.5f) * 1.35f
+            p.seed = rng.nextFloat() * 29f
+        }
+    }
+
+    private fun spawnSiloSmoke(x: Float, y: Float, z: Float, scale: Float, initialAge: Float = 0f) {
         val p = particles[particleCursor]
         particleCursor = (particleCursor + 1) % particles.size
-        val rx = cos(t.yaw)
-        val rz = sin(t.yaw)
-        val fx = sin(t.yaw)
-        val fz = -cos(t.yaw)
         p.active = true
-        p.x = t.x + rx * 0.92f + fx * 0.65f
-        p.y = t.y + 3.05f
-        p.z = t.z + rz * 0.92f + fz * 0.65f
-        p.vx = t.vx * 0.2f + (rng.nextFloat() - 0.5f) * 0.5f
-        p.vy = 1.6f + throttle * 1.4f
-        p.vz = t.vz * 0.2f + (rng.nextFloat() - 0.5f) * 0.5f
-        p.size = 0.22f + throttle * 0.18f
-        p.life = 0f
-        p.maxLife = 0.7f + rng.nextFloat() * 0.4f
-        p.r = 0.14f
-        p.g = 0.13f
-        p.b = 0.13f
-        p.alpha = 0.55f
+        p.x = x + (rng.nextFloat() - 0.5f) * scale * 0.5f
+        p.y = y + initialAge * 6.5f
+        p.z = z + (rng.nextFloat() - 0.5f) * scale * 0.5f
+        p.vx = 0.75f + rng.nextFloat() * 0.65f
+        p.vy = 1.65f + rng.nextFloat() * 0.75f
+        p.vz = 0.35f + (rng.nextFloat() - 0.5f) * 0.4f
+        p.size = (2.8f + rng.nextFloat() * 1.2f) * scale + initialAge * 4.5f
+        p.maxLife = 4.6f + rng.nextFloat() * 1.8f
+        p.life = initialAge * p.maxLife
+        val shade = 0.28f + rng.nextFloat() * 0.14f
+        p.r = shade + 0.05f
+        p.g = shade + 0.02f
+        p.b = shade
+        p.alpha = 0.44f
+        p.kind = 4
+        p.rot = rng.nextFloat() * 6.283f
+        p.vRot = (rng.nextFloat() - 0.5f) * 0.45f
+        p.seed = rng.nextFloat() * 31f
+    }
+
+    private fun seedGarageAmbientSmoke() {
+        val stacks = arrayOf(
+            Triple(-11f, 13.6f, -14f),
+            Triple(-5.2f, 10.6f, -15.5f),
+            Triple(11.5f, 15.0f, -12f)
+        )
+        for ((sx, sy, sz) in stacks) {
+            for (step in 0 until 4) {
+                spawnSiloSmoke(sx, sy, sz, 1.0f, initialAge = step * 0.22f)
+            }
+        }
+    }
+
+    private fun emitAmbientSiloSmoke(dt: Float) {
+        smokeEmitAccum += dt
+        val interval = if (isGarageMode) 0.42f else 0.52f
+        if (smokeEmitAccum < interval) return
+        smokeEmitAccum = 0f
+
+        if (isGarageMode) {
+            when (rng.nextInt(3)) {
+                0 -> spawnSiloSmoke(-11f, 13.6f, -14f, 1.0f)
+                1 -> spawnSiloSmoke(-5.2f, 10.6f, -15.5f, 0.85f)
+                else -> spawnSiloSmoke(11.5f, 15.0f, -12f, 1.1f)
+            }
+        } else {
+            val cx = camLookX; val cz = camLookZ
+            for (prop in track.props) {
+                if (prop.kind != PropKind.SILO) continue
+                val dx = prop.x - cx; val dz = prop.z - cz
+                if (dx * dx + dz * dz > 95f * 95f) continue
+                if (rng.nextFloat() < 0.55f) {
+                    spawnSiloSmoke(prop.x, prop.y + 13.4f * prop.scale, prop.z, prop.scale.coerceIn(0.75f, 1.35f))
+                }
+            }
+        }
     }
 
     private fun updateParticles(dt: Float) {
@@ -1121,12 +1246,36 @@ class TruckPhysicsEngine(
             p.x += p.vx * dt
             p.y += p.vy * dt
             p.z += p.vz * dt
-            if (p.r > 0.20f) {
-                // Mud/dust obeys gravity
-                p.vy -= 9.5f * dt
-            } else {
-                // Smoke drifts up and grows
-                p.size += dt * 0.42f
+            when (p.kind) {
+                0 -> {
+                    // Mud clods obey gravity
+                    p.vy -= 9.5f * dt
+                }
+                1 -> {
+                    // Rolling diesel exhaust smoke: decelerates, catches wind, expands & rotates
+                    val drag = (1f - dt * 1.15f).coerceAtLeast(0.5f)
+                    p.vx = p.vx * drag + 0.45f * dt
+                    p.vz = p.vz * drag + 0.20f * dt
+                    p.vy *= (1f - dt * 0.28f).coerceAtLeast(0.65f)
+                    p.size += dt * 1.45f
+                    p.rot += p.vRot * dt
+                }
+                2, 3 -> {
+                    // Tire dust & water steam plumes: billow outward and rise gently
+                    val drag = (1f - dt * 1.6f).coerceAtLeast(0.45f)
+                    p.vx *= drag
+                    p.vz *= drag
+                    p.vy = p.vy * (1f - dt * 0.45f) + 0.35f * dt
+                    p.size += dt * (if (p.kind == 3) 1.55f else 1.75f)
+                    p.rot += p.vRot * dt
+                }
+                else -> {
+                    // Industrial silo plumes drift smoothly with sunset wind and expand hugely
+                    p.vx += (1.1f - p.vx) * dt * 0.35f
+                    p.vz += (0.45f - p.vz) * dt * 0.35f
+                    p.size += dt * 1.85f
+                    p.rot += p.vRot * dt
+                }
             }
         }
     }

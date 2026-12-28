@@ -258,6 +258,126 @@ object VfxShaders {
         }
     """
 
+    // Volumetric billowing smoke billboard shader:
+    // - Animated domain-warped 3-octave FBM density with age-driven edge erosion
+    // - Directional 2-sample self-shadowing from real screen-projected sun direction
+    // - Sunset forward-scattering silver lining glow through thin smoke rims
+    // Zero shared uniforms between vertex and fragment stages for strict ES 2.0 compatibility.
+    const val SMOKE_VERT = """
+        uniform mat4 uSmokeMVP;
+        attribute vec3 aPos;
+        attribute vec2 aUv;
+        attribute vec4 aColor;
+        attribute vec3 aParam;
+        varying vec2 vUv;
+        varying vec4 vColor;
+        varying vec3 vParam;
+        void main() {
+            vUv = aUv;
+            vColor = aColor;
+            vParam = aParam;
+            gl_Position = uSmokeMVP * vec4(aPos, 1.0);
+        }
+    """
+
+    const val SMOKE_FRAG = """
+        precision mediump float;
+        uniform vec2 uSmokeSun2D;
+        uniform vec3 uSmokeSunCol;
+        uniform float uSmokeForward;
+        uniform float uSmokeTime;
+        varying vec2 vUv;
+        varying vec4 vColor;
+        varying vec3 vParam;
+
+        float sHash(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+        }
+
+        float sNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = sHash(i);
+            float b = sHash(i + vec2(1.0, 0.0));
+            float c = sHash(i + vec2(0.0, 1.0));
+            float d = sHash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float sFbm(vec2 p) {
+            float v = 0.0;
+            float amp = 0.54;
+            v += amp * sNoise(p);
+            p = p * 2.07 + vec2(1.9, -1.3);
+            amp *= 0.5;
+            v += amp * sNoise(p);
+            p = p * 2.03 + vec2(-1.4, 2.1);
+            amp *= 0.5;
+            v += amp * sNoise(p);
+            return v;
+        }
+
+        float smokeDensity(vec2 p, float age, float seed) {
+            float r = length(p);
+            if (r >= 1.0) return 0.0;
+            vec2 drift = vec2(seed * 3.17, -uSmokeTime * 0.22 - age * 0.85);
+            vec2 warp = vec2(
+                sNoise(p * 1.65 + drift + vec2(2.3, 0.7)) - 0.5,
+                sNoise(p * 1.65 + drift + vec2(-1.7, 3.4)) - 0.5
+            ) * 0.55;
+            float billow = sFbm(p * 1.95 + warp + drift * 0.65);
+            float sphere = pow(clamp(1.0 - r * r, 0.0001, 1.0), 1.35);
+            float erode = mix(0.14, 0.56, age);
+            float raw = sphere * (0.58 + 0.82 * billow) - erode * (1.0 - sphere * 0.45);
+            return clamp(raw * 1.65, 0.0, 1.0);
+        }
+
+        void main() {
+            vec2 p = vUv * 2.0 - 1.0;
+            float age = clamp(vParam.x, 0.0, 1.0);
+            float seed = vParam.y;
+            float rot = vParam.z;
+            float dens = smokeDensity(p, age, seed);
+            if (dens <= 0.015) discard;
+
+            // Un-rotate camera sun vector into billboard local UV space so lit crown stays locked to the sun
+            float cr = cos(rot);
+            float sr = sin(rot);
+            vec2 localSun = vec2(
+                uSmokeSun2D.x * cr + uSmokeSun2D.y * sr,
+                -uSmokeSun2D.x * sr + uSmokeSun2D.y * cr
+            );
+
+            // Directional volumetric self-shadowing: sample density offset toward the sun
+            vec2 sunStep = localSun * 0.26;
+            float sunDens = smokeDensity(p + sunStep, age, seed);
+            float lightTrans = exp(-sunDens * 2.35);
+
+            // Soft spherical normal + subtle top illumination
+            float zN = sqrt(max(1.0 - clamp(dot(p, p), 0.0, 0.99), 0.01));
+            vec3 nApprox = normalize(vec3(p * 0.85, zN));
+            float ndl = clamp(dot(nApprox.xy, localSun) * 0.55 + 0.45, 0.0, 1.0);
+
+            // Deep charcoal-amber underside, sunlit warm rim & sunset forward-scattering silver lining
+            vec3 shadowCol = vColor.rgb * vec3(0.42, 0.36, 0.36);
+            vec3 litCol = mix(vColor.rgb, uSmokeSunCol, 0.34);
+            vec3 col = mix(shadowCol, litCol, clamp(lightTrans * 0.72 + ndl * 0.38, 0.0, 1.0));
+
+            float thinRim = pow(clamp(1.0 - dens, 0.0001, 1.0), 1.65) * smoothstep(0.02, 0.38, dens);
+            float silverLining = thinRim * (0.30 + 0.85 * uSmokeForward) * lightTrans;
+            col += uSmokeSunCol * silverLining;
+
+            float fadeIn = smoothstep(0.0, 0.14, age);
+            float fadeOut = pow(clamp(1.0 - age, 0.0001, 1.0), 1.18);
+            float alpha = clamp(dens * fadeIn * fadeOut * vColor.a, 0.0, 0.88);
+            if (alpha <= 0.01) discard;
+            gl_FragColor = vec4(col, alpha);
+        }
+    """
+
     // Unit horizontal quad in XZ (y = 0, span [-0.5..+0.5]) with UVs [0..1]
     // Vertex format: px, py, pz, u, v (5 floats/vertex)
     fun buildDecalQuad(): GlMesh {

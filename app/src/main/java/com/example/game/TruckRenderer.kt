@@ -32,6 +32,7 @@ class TruckRenderer(
     private var beamProgram = 0
     private var weatherProgram = 0
     private var postFxProgram = 0
+    private var smokeProgram = 0
 
     // Lit shader handles
     private var uMVP = 0
@@ -172,6 +173,17 @@ class TruckRenderer(
     private var pfDrops = 0
     private var pfPos = 0
 
+    // Volumetric smoke billboard handles
+    private var smMVP = 0
+    private var smSun2D = 0
+    private var smSunCol = 0
+    private var smForward = 0
+    private var smTime = 0
+    private var smPos = 0
+    private var smUv = 0
+    private var smColor = 0
+    private var smParam = 0
+
     private lateinit var boxMesh: GlMesh
     private lateinit var cylMesh: GlMesh
     private lateinit var truckCabMesh: GlMesh
@@ -187,6 +199,7 @@ class TruckRenderer(
     private lateinit var headlightConeMesh: GlMesh
     private lateinit var skyQuad: FloatBuffer
     private lateinit var weatherBuf: FloatBuffer
+    private lateinit var smokeBuf: FloatBuffer
     private lateinit var garageWaterZone: WaterZone
     private lateinit var garageWaterMesh: GlMesh
     private var trackMesh: GlMesh? = null
@@ -213,6 +226,9 @@ class TruckRenderer(
     private val dynLightDirArr = FloatArray(12)
     private val dropsUniformArr = FloatArray(24)
     private val weatherArr = FloatArray(96 * 6 * 9)
+    private val smokeArr = FloatArray(240 * 6 * 12)
+    private val smokeIdx = IntArray(240)
+    private val smokeDist2 = FloatArray(240)
     private var currentWetness = 0f
     private var currentFovDeg = 58f
     private var currentTanHalfFov = 0.554309f
@@ -345,6 +361,17 @@ class TruckRenderer(
         pfDrops = GLES20.glGetUniformLocation(postFxProgram, "uDrops")
         pfPos = GLES20.glGetAttribLocation(postFxProgram, "aPos")
 
+        smokeProgram = GlShaders.compileProgram(VfxShaders.SMOKE_VERT, VfxShaders.SMOKE_FRAG)
+        smMVP = GLES20.glGetUniformLocation(smokeProgram, "uSmokeMVP")
+        smSun2D = GLES20.glGetUniformLocation(smokeProgram, "uSmokeSun2D")
+        smSunCol = GLES20.glGetUniformLocation(smokeProgram, "uSmokeSunCol")
+        smForward = GLES20.glGetUniformLocation(smokeProgram, "uSmokeForward")
+        smTime = GLES20.glGetUniformLocation(smokeProgram, "uSmokeTime")
+        smPos = GLES20.glGetAttribLocation(smokeProgram, "aPos")
+        smUv = GLES20.glGetAttribLocation(smokeProgram, "aUv")
+        smColor = GLES20.glGetAttribLocation(smokeProgram, "aColor")
+        smParam = GLES20.glGetAttribLocation(smokeProgram, "aParam")
+
         initShadowFbo()
         initReflectionFbo()
         initBloomFbos()
@@ -364,6 +391,9 @@ class TruckRenderer(
         headlightConeMesh = VfxShaders.buildHeadlightConeMesh(14)
         skyQuad = GlGeometry.buildFullscreenQuad()
         weatherBuf = ByteBuffer.allocateDirect(weatherArr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        smokeBuf = ByteBuffer.allocateDirect(smokeArr.size * 4)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
         garageWaterZone = WaterZone(
@@ -665,11 +695,14 @@ class TruckRenderer(
             drawWaterRipples()
         }
 
-        // 6. Particles (mud splashes & diesel exhaust smoke over water)
+        // 6. Particles: opaque mud clods + volumetric FBM billboard smoke plumes
         GLES20.glUseProgram(litProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, shadowTex)
         drawParticles()
+        if (renderedFrames > 1) {
+            drawVolumetricSmoke(track)
+        }
 
         // 6b. Volumetric headlight cones + ambient track weather (rain / embers / sunset dust motes)
         if (renderedFrames > 1) {
@@ -1180,12 +1213,131 @@ class TruckRenderer(
 
     private fun drawParticles() {
         for ((idx, p) in engine.particles.withIndex()) {
-            if (!p.active) continue
+            if (!p.active || p.kind != 0) continue
             val t = (p.life / p.maxLife).coerceIn(0f, 1f)
             val s = p.size * (1f - t * 0.45f)
             val pSeed = (idx * 0.73f) % 19f
             drawBox(p.x, p.y, p.z, s, s, s, p.r, p.g, p.b, gloss = 0.08f, emissive = 0f, noiseMode = 7f, mudAmount = 0.4f, noiseSeed = pSeed, material = PbrMaterials.PARTICLE_PLUME)
         }
+    }
+
+    private fun drawVolumetricSmoke(track: TrackData) {
+        val cx = engine.camX; val cy = engine.camY; val cz = engine.camZ
+        var count = 0
+        for (i in engine.particles.indices) {
+            val p = engine.particles[i]
+            if (!p.active || p.kind == 0) continue
+            val dx = p.x - cx; val dy = p.y - cy; val dz = p.z - cz
+            val d2 = dx * dx + dy * dy + dz * dz
+            if (d2 > 145f * 145f) continue
+            smokeIdx[count] = i
+            smokeDist2[count] = d2
+            count++
+        }
+        if (count == 0) return
+
+        // Insertion sort back-to-front by camera distance squared to avoid alpha pop seams
+        for (i in 1 until count) {
+            val kIdx = smokeIdx[i]
+            val kDist = smokeDist2[i]
+            var j = i - 1
+            while (j >= 0 && smokeDist2[j] < kDist) {
+                smokeIdx[j + 1] = smokeIdx[j]
+                smokeDist2[j + 1] = smokeDist2[j]
+                j--
+            }
+            smokeIdx[j + 1] = kIdx
+            smokeDist2[j + 1] = kDist
+        }
+
+        // Camera billboard basis from LookAt view matrix rows
+        val rx = viewMat[0]; val ry = viewMat[4]; val rz = viewMat[8]
+        val ux = viewMat[1]; val uy = viewMat[5]; val uz = viewMat[9]
+        val fx = -viewMat[2]; val fy = -viewMat[6]; val fz = -viewMat[10]
+
+        // Project real 3D sun direction into camera billboard 2D plane for accurate self-shadowing
+        var sun2x = track.sunDirX * rx + track.sunDirY * ry + track.sunDirZ * rz
+        var sun2y = track.sunDirX * ux + track.sunDirY * uy + track.sunDirZ * uz
+        val sun2Len = kotlin.math.sqrt(sun2x * sun2x + sun2y * sun2y)
+        if (sun2Len > 0.001f) {
+            sun2x /= sun2Len
+            sun2y /= sun2Len
+        } else {
+            sun2x = 0.45f; sun2y = 0.89f
+        }
+        val forwardDot = (track.sunDirX * fx + track.sunDirY * fy + track.sunDirZ * fz).coerceIn(0f, 1f)
+        val forwardScatter = forwardDot * forwardDot
+
+        var outIdx = 0
+        for (k in 0 until count) {
+            val p = engine.particles[smokeIdx[k]]
+            val age = (p.life / p.maxLife).coerceIn(0f, 1f)
+            val hs = p.size * 0.5f
+            val cr = cos(p.rot); val sr = sin(p.rot)
+
+            val ax = (rx * cr + ux * sr) * hs
+            val ay = (ry * cr + uy * sr) * hs
+            val az = (rz * cr + uz * sr) * hs
+            val bx = (-rx * sr + ux * cr) * hs
+            val by = (-ry * sr + uy * cr) * hs
+            val bz = (-rz * sr + uz * cr) * hs
+
+            val x0 = p.x - ax - bx; val y0 = p.y - ay - by; val z0 = p.z - az - bz
+            val x1 = p.x + ax - bx; val y1 = p.y + ay - by; val z1 = p.z + az - bz
+            val x2 = p.x + ax + bx; val y2 = p.y + ay + by; val z2 = p.z + az + bz
+            val x3 = p.x - ax + bx; val y3 = p.y - ay + by; val z3 = p.z - az + bz
+
+            fun pushV(px: Float, py: Float, pz: Float, u: Float, v: Float) {
+                smokeArr[outIdx++] = px; smokeArr[outIdx++] = py; smokeArr[outIdx++] = pz
+                smokeArr[outIdx++] = u; smokeArr[outIdx++] = v
+                smokeArr[outIdx++] = p.r; smokeArr[outIdx++] = p.g; smokeArr[outIdx++] = p.b; smokeArr[outIdx++] = p.alpha
+                smokeArr[outIdx++] = age; smokeArr[outIdx++] = p.seed; smokeArr[outIdx++] = p.rot
+            }
+            pushV(x0, y0, z0, 0f, 0f)
+            pushV(x1, y1, z1, 1f, 0f)
+            pushV(x2, y2, z2, 1f, 1f)
+            pushV(x0, y0, z0, 0f, 0f)
+            pushV(x2, y2, z2, 1f, 1f)
+            pushV(x3, y3, z3, 0f, 1f)
+        }
+
+        smokeBuf.position(0)
+        smokeBuf.put(smokeArr, 0, outIdx)
+        smokeBuf.position(0)
+
+        GLES20.glUseProgram(smokeProgram)
+        GLES20.glUniformMatrix4fv(smMVP, 1, false, vpMat, 0)
+        GLES20.glUniform2f(smSun2D, sun2x, sun2y)
+        GLES20.glUniform3f(smSunCol, 1.0f, 0.78f, 0.44f)
+        GLES20.glUniform1f(smForward, forwardScatter)
+        GLES20.glUniform1f(smTime, elapsedSec)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+
+        val stride = 12 * 4
+        smokeBuf.position(0)
+        GLES20.glEnableVertexAttribArray(smPos)
+        GLES20.glVertexAttribPointer(smPos, 3, GLES20.GL_FLOAT, false, stride, smokeBuf)
+        smokeBuf.position(3)
+        GLES20.glEnableVertexAttribArray(smUv)
+        GLES20.glVertexAttribPointer(smUv, 2, GLES20.GL_FLOAT, false, stride, smokeBuf)
+        smokeBuf.position(5)
+        GLES20.glEnableVertexAttribArray(smColor)
+        GLES20.glVertexAttribPointer(smColor, 4, GLES20.GL_FLOAT, false, stride, smokeBuf)
+        smokeBuf.position(9)
+        GLES20.glEnableVertexAttribArray(smParam)
+        GLES20.glVertexAttribPointer(smParam, 3, GLES20.GL_FLOAT, false, stride, smokeBuf)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, outIdx / 12)
+
+        GLES20.glDisableVertexAttribArray(smPos)
+        GLES20.glDisableVertexAttribArray(smUv)
+        GLES20.glDisableVertexAttribArray(smColor)
+        GLES20.glDisableVertexAttribArray(smParam)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private fun uploadDynamicLights(track: TrackData, trucksSnapshot: List<TruckEntity>) {
