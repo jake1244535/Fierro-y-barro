@@ -14,10 +14,10 @@ Juego Android 3D de carreras de camiones industriales con físicas realistas de 
 ## Cómo descargar e instalar el APK desde GitHub
 
 1. Sube este proyecto a tu repositorio de GitHub.
-2. Ve a la pestaña **Actions** en tu repositorio.
-3. Abre la ejecución más reciente de **Build Android APK** (o pulsa **Run workflow**).
-4. Al terminar, descarga el archivo **`Fierro-y-Barro-APK`** en la sección **Artifacts**.
-5. Descomprime el `.zip`, pasa `app-debug.apk` a tu móvil Android e instálalo (permite *instalar apps desconocidas* si tu móvil lo pide).
+2. Espera a que termine el flujo **Build & Release Android APK** en la pestaña **Actions**.
+3. Ve a la sección **Releases** (**Lanzamientos**) en la derecha de tu repositorio.
+4. Descarga directamente **`Fierro-y-Barro.apk`** desde **Assets**.
+5. Pásalo a tu móvil Android (o descárgalo directo en el móvil) e instálalo permitiendo *instalar apps desconocidas*.
 
 ## Compilar en local
 

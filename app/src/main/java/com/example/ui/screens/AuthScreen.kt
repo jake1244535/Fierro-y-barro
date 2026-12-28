@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -61,6 +62,7 @@ import com.example.ui.theme.IronVoid
 import com.example.ui.theme.OffWhiteSteel
 import com.example.ui.theme.SunsetAmber
 import com.example.ui.theme.SunsetOrange
+import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
@@ -71,6 +73,8 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        withFrameNanos {}
+        delay(250L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,

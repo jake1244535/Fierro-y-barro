@@ -39,6 +39,17 @@ data class TrackProp(
     val tintB: Float
 )
 
+data class WaterZone(
+    val centerX: Float,
+    val centerZ: Float,
+    val waterY: Float,
+    val yaw: Float,
+    val halfW: Float,
+    val halfL: Float,
+    val murkiness: Float = 0.65f,
+    val shoreStyle: Float = 0f
+)
+
 data class GroundQuery(
     val sample: TrackSample,
     val groundY: Float,
@@ -71,7 +82,8 @@ class TrackData(
     val minX: Float,
     val maxX: Float,
     val minZ: Float,
-    val maxZ: Float
+    val maxZ: Float,
+    val waterZones: List<WaterZone> = emptyList()
 ) {
     fun sampleAtIndex(index: Int): TrackSample =
         samples[index.coerceIn(0, samples.lastIndex)]
@@ -156,20 +168,29 @@ class TrackData(
             0f
         }
 
-        // Procedural tire ruts & bumps on road
+        // Procedural fBM tire ruts, bumps & organic mud patches on road
+        val noiseSeed = when (id) {
+            "pantano" -> 73
+            "refineria" -> 139
+            else -> 29
+        }
+        val bumpNoise = ProceduralNoise.signedFbm2(sp.dist * 0.24f, lat * 0.35f, octaves = 3, seed = noiseSeed)
         val rutPhase = sp.dist * 0.65f
         val bump = if (absLat < sp.halfWidth) {
-            sp.bumpAmp * (
-                sin(rutPhase + lat * 0.45f) * 0.55f +
-                    cos(rutPhase * 1.9f - lat * 0.9f) * 0.45f
-                ) * (1f - (absLat / sp.halfWidth) * 0.35f)
-        } else 0f
-
-        val mud = if (absLat < sp.halfWidth - 0.4f) {
-            val centerWet = 1f - (absLat / sp.halfWidth) * 0.35f
-            (sp.mudFactor * centerWet).coerceIn(0f, 1f)
+            val edgeFade = 1f - (absLat / sp.halfWidth) * 0.30f
+            sp.bumpAmp * (bumpNoise * 0.85f + sin(rutPhase + lat * 0.45f) * 0.28f) * edgeFade
         } else {
-            sp.mudFactor * 0.4f
+            // Organic rocky embankment ridges outside road shoulders
+            ProceduralNoise.signedFbm2(x * 0.11f, z * 0.11f, octaves = 2, seed = noiseSeed + 19) * 0.45f
+        }
+
+        val mudPatch = ProceduralNoise.fbm2(x * 0.075f, z * 0.075f, octaves = 3, seed = noiseSeed + 41)
+        val mud = if (absLat < sp.halfWidth - 0.4f) {
+            val centerWet = 1f - (absLat / sp.halfWidth) * 0.30f
+            val blended = sp.mudFactor * (0.55f + 0.75f * mudPatch) * centerWet
+            blended.coerceIn(0f, 1f)
+        } else {
+            (sp.mudFactor * 0.35f * mudPatch).coerceIn(0f, 0.45f)
         }
 
         val y = sp.y + fwd * slopeFwd + lat * bankSlope + bankRaise + bump
@@ -397,6 +418,89 @@ object TrackBuilder {
             }
         }
 
+        // Build planar horizontal water zones in low muddy dips and scenic flooded shoulders
+        val waterZones = ArrayList<WaterZone>()
+        val usedIndices = ArrayList<Int>()
+        val candidateMin = 12
+        val candidateMax = sampleCount - 14
+        val localMinima = ArrayList<Int>()
+        for (i in candidateMin..candidateMax) {
+            val y = samples[i].y
+            var isMin = true
+            val r = 10
+            for (k in (i - r).coerceAtLeast(candidateMin)..(i + r).coerceAtMost(candidateMax)) {
+                if (samples[k].y < y - 0.001f) {
+                    isMin = false
+                    break
+                }
+            }
+            if (isMin && localMinima.none { kotlin.math.abs(it - i) < 34 }) {
+                localMinima.add(i)
+            }
+        }
+        val waterDepthBias = when (trackId) {
+            "pantano" -> 0.16f
+            "refineria" -> 0.15f
+            else -> 0.13f
+        }
+        val murk = when (trackId) {
+            "pantano" -> 0.72f
+            "refineria" -> 0.56f
+            else -> 0.62f
+        }
+        for (idx in localMinima.take(4)) {
+            val sp = samples[idx]
+            val yaw = atan2(sp.tx, -sp.tz)
+            waterZones.add(
+                WaterZone(
+                    centerX = sp.x,
+                    centerZ = sp.z,
+                    waterY = sp.y + waterDepthBias,
+                    yaw = yaw,
+                    halfW = halfW * (if (trackId == "pantano") 1.95f else 1.55f),
+                    halfL = if (trackId == "pantano") 24f else 19f,
+                    murkiness = murk,
+                    shoreStyle = 0f
+                )
+            )
+            usedIndices.add(idx)
+        }
+        // Guarantee an inviting reflective puddle/crossing early in each track
+        val earlyIdx = (sampleCount * 0.085f).toInt().coerceIn(10, sampleCount - 20)
+        if (usedIndices.none { kotlin.math.abs(it - earlyIdx) < 22 }) {
+            val sp = samples[earlyIdx]
+            val yaw = atan2(sp.tx, -sp.tz)
+            val laneShift = if (trackId == "cantera") halfW * 0.25f else 0f
+            waterZones.add(
+                WaterZone(
+                    centerX = sp.x + sp.rx * laneShift,
+                    centerZ = sp.z + sp.rz * laneShift,
+                    waterY = sp.y + 0.10f,
+                    yaw = yaw,
+                    halfW = halfW * (if (trackId == "pantano") 1.85f else 1.45f),
+                    halfL = if (trackId == "pantano") 20f else 15f,
+                    murkiness = murk,
+                    shoreStyle = 0f
+                )
+            )
+        }
+        // Scenic flooded basin flanking a muddy mid-section for wide sunset reflections
+        val basinIdx = (sampleCount * 0.34f).toInt().coerceIn(20, sampleCount - 24)
+        val bSp = samples[basinIdx]
+        val bYaw = atan2(bSp.tx, -bSp.tz)
+        waterZones.add(
+            WaterZone(
+                centerX = bSp.x + bSp.rx * (halfW * 1.45f),
+                centerZ = bSp.z + bSp.rz * (halfW * 1.45f),
+                waterY = bSp.y + 0.12f,
+                yaw = bYaw,
+                halfW = halfW * 1.6f,
+                halfL = 22f,
+                murkiness = (murk - 0.08f).coerceAtLeast(0.4f),
+                shoreStyle = 0f
+            )
+        )
+
         val pad = 16f
         val minimap = ArrayList<Pair<Float, Float>>(sampleCount / 4 + 1)
         val rxMin = minX - pad
@@ -417,7 +521,8 @@ object TrackBuilder {
                 skyTopR = 0.14f, skyTopG = 0.10f, skyTopB = 0.13f,
                 skyHorizonR = 0.88f, skyHorizonG = 0.42f, skyHorizonB = 0.16f,
                 sunDirX = 0.52f, sunDirY = 0.24f, sunDirZ = -0.82f,
-                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax
+                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax,
+                waterZones = waterZones
             )
             "refineria" -> TrackData(
                 id = trackId, samples = samples, totalLength = length, props = props,
@@ -425,7 +530,8 @@ object TrackBuilder {
                 skyTopR = 0.08f, skyTopG = 0.06f, skyTopB = 0.11f,
                 skyHorizonR = 0.82f, skyHorizonG = 0.28f, skyHorizonB = 0.14f,
                 sunDirX = -0.45f, sunDirY = 0.19f, sunDirZ = -0.87f,
-                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax
+                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax,
+                waterZones = waterZones
             )
             else -> TrackData(
                 id = trackId, samples = samples, totalLength = length, props = props,
@@ -433,7 +539,8 @@ object TrackBuilder {
                 skyTopR = 0.18f, skyTopG = 0.15f, skyTopB = 0.22f,
                 skyHorizonR = 0.96f, skyHorizonG = 0.56f, skyHorizonB = 0.22f,
                 sunDirX = 0.38f, sunDirY = 0.28f, sunDirZ = -0.88f,
-                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax
+                minimapNormalized = minimap, minX = rxMin, maxX = rxMax, minZ = rzMin, maxZ = rzMax,
+                waterZones = waterZones
             )
         }
     }

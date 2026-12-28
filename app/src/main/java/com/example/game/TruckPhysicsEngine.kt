@@ -67,6 +67,52 @@ class Particle3D(
     var alpha: Float = 0.8f
 )
 
+class TireTrackSeg(
+    var active: Boolean = false,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var yaw: Float = 0f,
+    var width: Float = 0.52f,
+    var length: Float = 1.45f,
+    var life: Float = 0f,
+    var maxLife: Float = 9.0f,
+    var isWet: Boolean = false
+)
+
+class WaterRipple(
+    var active: Boolean = false,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var maxRadius: Float = 3.2f,
+    var life: Float = 0f,
+    var maxLife: Float = 1.6f
+)
+
+class WeatherParticle(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var vx: Float = 0f,
+    var vy: Float = 0f,
+    var vz: Float = 0f,
+    var size: Float = 0.2f,
+    var alpha: Float = 0.5f,
+    var phase: Float = 0f
+)
+
+class LensDroplet(
+    var active: Boolean = false,
+    var x: Float = 0.5f,
+    var y: Float = 0.5f,
+    var radius: Float = 0.03f,
+    var alpha: Float = 0f,
+    var speedY: Float = 0.05f,
+    var life: Float = 0f,
+    var maxLife: Float = 2.4f
+)
+
 class TruckEntity(
     val id: Int,
     val isPlayer: Boolean,
@@ -112,6 +158,11 @@ class TruckEntity(
     var gear: Int = 1
     var isBraking: Boolean = false
     var mudFactor: Float = 0f
+    var dirtLevel: Float = 0.22f
+    @Volatile var wetness: Float = 0f
+    var inWater: Boolean = false
+    var trackEmitAccum: Float = 0f
+    var rippleEmitAccum: Float = 0f
     var progress: Float = 0f
     var trackHintIndex: Int = 0
     var finished: Boolean = false
@@ -206,8 +257,18 @@ class TruckPhysicsEngine(
 ) {
     val input = TruckInput()
     val particles = Array(180) { Particle3D() }
+    val tireTracks = Array(160) { TireTrackSeg() }
+    val waterRipples = Array(48) { WaterRipple() }
+    val weatherParticles = Array(96) { WeatherParticle() }
+    val lensDroplets = Array(6) { LensDroplet() }
     private var particleCursor = 0
+    private var trackCursor = 0
+    private var rippleCursor = 0
+    private var dropCursor = 0
+    private var weatherInitialized = false
     private val rng = Random(1337)
+    @Volatile var speedNorm: Float = 0f
+    @Volatile var cameraShakeNorm: Float = 0f
 
     var track: TrackData = TrackBuilder.build("cantera")
         private set
@@ -261,6 +322,12 @@ class TruckPhysicsEngine(
         camLookX = 0f
         camLookY = 1.3f
         camLookZ = 0f
+        speedNorm = 0f
+        cameraShakeNorm = 0f
+        for (tt in tireTracks) tt.active = false
+        for (wr in waterRipples) wr.active = false
+        for (ld in lensDroplets) ld.active = false
+        weatherInitialized = false
         audio.updateEngine(0.18f, false, 0f)
     }
 
@@ -277,7 +344,13 @@ class TruckPhysicsEngine(
         finishResult = null
         latestLossAlert = null
         cameraShake = 0f
+        cameraShakeNorm = 0f
+        speedNorm = 0f
         for (p in particles) p.active = false
+        for (tt in tireTracks) tt.active = false
+        for (wr in waterRipples) wr.active = false
+        for (ld in lensDroplets) ld.active = false
+        weatherInitialized = false
 
         trucks.clear()
         val startSample = track.sampleAtIndex(4)
@@ -405,6 +478,8 @@ class TruckPhysicsEngine(
                 }
             }
             updateParticles(dt)
+            updateWeather(dt)
+            updateLensDroplets(dt)
             return
         }
 
@@ -423,6 +498,8 @@ class TruckPhysicsEngine(
         }
 
         updateCamera(dt)
+        updateWeather(dt)
+        updateLensDroplets(dt)
         hudPushTimer += dt
         if (hudPushTimer >= 0.035f) {
             hudPushTimer = 0f
@@ -467,6 +544,7 @@ class TruckPhysicsEngine(
 
         resolveTruckCollisions()
         updateParticles(dt)
+        updateVfxPools(dt)
 
         val p = playerTruck
         if (p != null) {
@@ -519,6 +597,24 @@ class TruckPhysicsEngine(
         val g = track.queryGround(t.x, t.z, t.trackHintIndex)
         t.trackHintIndex = g.sample.index
         t.mudFactor = g.mudFactor
+        val waterY = queryWaterHeight(t.x, t.z)
+        t.inWater = waterY != null && t.y <= waterY + 0.55f
+        if (t.inWater) {
+            t.wetness = (t.wetness + dt * 2.8f).coerceAtMost(1.0f)
+            if (t.speed > 1.8f) {
+                t.dirtLevel = (t.dirtLevel - dt * 0.08f).coerceAtLeast(0.12f)
+            }
+            if (t.isPlayer && t.speed > 4.5f && rng.nextFloat() < dt * 4.5f) {
+                spawnLensDroplet(isMuddy = g.mudFactor > 0.4f)
+            }
+        } else if (g.mudFactor > 0.42f && t.speed > 2.5f) {
+            t.wetness = (t.wetness + dt * 0.25f).coerceAtMost(0.55f)
+        } else {
+            t.wetness = (t.wetness - dt * 0.085f).coerceAtLeast(0f)
+        }
+        if (g.mudFactor > 0.15f && t.speed > 1.5f) {
+            t.dirtLevel = (t.dirtLevel + dt * g.mudFactor * (t.speed / 14f) * 0.14f).coerceAtMost(1.0f)
+        }
         t.progress = maxOf(t.progress, g.progress)
         t.isBraking = brake > 0.1f
 
@@ -728,6 +824,34 @@ class TruckPhysicsEngine(
         if (rng.nextFloat() < dt * (6f + throttle * 14f)) {
             spawnExhaust(t, throttle)
         }
+
+        // Persistent tire tracks behind rear wheels on dirt/mud
+        if (onGround && t.speed > 2.8f) {
+            t.trackEmitAccum += t.speed * dt
+            if (t.trackEmitAccum >= 1.15f) {
+                t.trackEmitAccum = 0f
+                val rx = cos(t.yaw); val rz = sin(t.yaw)
+                val fx = sin(t.yaw); val fz = -cos(t.yaw)
+                val wetTrack = t.wetness > 0.25f || t.mudFactor > 0.30f
+                for (side in floatArrayOf(-0.98f, 0.98f)) {
+                    spawnTireTrack(
+                        t.x + rx * side - fx * 1.45f,
+                        g.groundY + 0.055f,
+                        t.z + rz * side - fz * 1.45f,
+                        t.yaw,
+                        wetTrack
+                    )
+                }
+            }
+        }
+        // Expanding water ripples when crossing water zones
+        if (t.inWater && waterY != null) {
+            t.rippleEmitAccum += dt * (1.8f + t.speed * 0.35f)
+            if (t.rippleEmitAccum >= 1.0f) {
+                t.rippleEmitAccum = 0f
+                spawnWaterRipple(t.x, waterY + 0.025f, t.z, 2.8f + (t.speed * 0.12f).coerceAtMost(2.8f))
+            }
+        }
     }
 
     private fun stepCargoBodies(t: TruckEntity, dt: Float) {
@@ -928,6 +1052,9 @@ class TruckPhysicsEngine(
             camY += (rng.nextFloat() - 0.5f) * cameraShake * 0.35f
             cameraShake = (cameraShake - dt * 2.2f).coerceAtLeast(0f)
         }
+        cameraShakeNorm = (cameraShake / 0.65f).coerceIn(0f, 1f)
+        val targetSpeedNorm = ((p.speed - 4f) / 22f).coerceIn(0f, 1f)
+        speedNorm += (targetSpeedNorm - speedNorm) * (dt * 6f).coerceAtMost(1f)
 
         val lSmooth = (dt * 9.5f).coerceAtMost(1f)
         camLookX += ((p.x + fwdX * 5.2f) - camLookX) * lSmooth
@@ -1000,6 +1127,152 @@ class TruckPhysicsEngine(
             } else {
                 // Smoke drifts up and grows
                 p.size += dt * 0.42f
+            }
+        }
+    }
+
+    private fun queryWaterHeight(x: Float, z: Float): Float? {
+        for (zone in track.waterZones) {
+            val dx = x - zone.centerX
+            val dz = z - zone.centerZ
+            val c = cos(zone.yaw)
+            val s = sin(zone.yaw)
+            val lx = dx * c - dz * s
+            val lz = dx * s + dz * c
+            if (abs(lx) <= zone.halfW * 0.92f && abs(lz) <= zone.halfL * 0.92f) {
+                return zone.waterY
+            }
+        }
+        return null
+    }
+
+    private fun spawnTireTrack(x: Float, y: Float, z: Float, yaw: Float, isWet: Boolean) {
+        val seg = tireTracks[trackCursor]
+        trackCursor = (trackCursor + 1) % tireTracks.size
+        seg.active = true
+        seg.x = x; seg.y = y; seg.z = z
+        seg.yaw = yaw
+        seg.width = 0.56f
+        seg.length = 1.48f
+        seg.life = 0f
+        seg.maxLife = if (isWet) 10.5f else 7.5f
+        seg.isWet = isWet
+    }
+
+    private fun spawnWaterRipple(x: Float, y: Float, z: Float, maxRadius: Float) {
+        val wr = waterRipples[rippleCursor]
+        rippleCursor = (rippleCursor + 1) % waterRipples.size
+        wr.active = true
+        wr.x = x; wr.y = y; wr.z = z
+        wr.maxRadius = maxRadius
+        wr.life = 0f
+        wr.maxLife = 1.35f + rng.nextFloat() * 0.55f
+    }
+
+    private fun spawnLensDroplet(isMuddy: Boolean = false) {
+        val d = lensDroplets[dropCursor]
+        dropCursor = (dropCursor + 1) % lensDroplets.size
+        d.active = true
+        d.x = 0.12f + rng.nextFloat() * 0.76f
+        d.y = 0.18f + rng.nextFloat() * 0.72f
+        d.radius = (if (isMuddy) 0.032f else 0.024f) + rng.nextFloat() * 0.024f
+        d.alpha = 0.65f + rng.nextFloat() * 0.30f
+        d.speedY = 0.03f + rng.nextFloat() * 0.07f
+        d.life = 0f
+        d.maxLife = 2.0f + rng.nextFloat() * 1.4f
+    }
+
+    private fun updateVfxPools(dt: Float) {
+        for (tt in tireTracks) {
+            if (!tt.active) continue
+            tt.life += dt
+            if (tt.life >= tt.maxLife) tt.active = false
+        }
+        for (wr in waterRipples) {
+            if (!wr.active) continue
+            wr.life += dt
+            if (wr.life >= wr.maxLife) wr.active = false
+        }
+        // Subtle ambient rain ripples in pantano water zones
+        if (!isGarageMode && track.id == "pantano" && track.waterZones.isNotEmpty() && rng.nextFloat() < dt * 4.5f) {
+            val z = track.waterZones[rng.nextInt(track.waterZones.size)]
+            val rx = z.centerX + (rng.nextFloat() * 2f - 1f) * z.halfW * 0.6f
+            val rz = z.centerZ + (rng.nextFloat() * 2f - 1f) * z.halfL * 0.6f
+            spawnWaterRipple(rx, z.waterY + 0.02f, rz, 1.3f + rng.nextFloat() * 0.8f)
+        }
+    }
+
+    private fun updateWeather(dt: Float) {
+        val spanXZ = if (isGarageMode) 18f else 28f
+        val isRain = !isGarageMode && track.id == "pantano"
+        val isEmbers = !isGarageMode && track.id == "refineria"
+
+        if (!weatherInitialized) {
+            weatherInitialized = true
+            for (wp in weatherParticles) {
+                resetWeatherParticle(wp, spanXZ, isRain, isEmbers, randomY = true)
+            }
+        }
+        for (wp in weatherParticles) {
+            wp.phase += dt
+            wp.x += wp.vx * dt
+            wp.y += wp.vy * dt
+            wp.z += wp.vz * dt
+            if (isEmbers) {
+                wp.x += sin(wp.phase * 2.2f) * 0.6f * dt
+            }
+            val dx = wp.x - camLookX
+            val dz = wp.z - camLookZ
+            if (abs(dx) > spanXZ || abs(dz) > spanXZ || wp.y < camLookY - 4f || wp.y > camLookY + 18f) {
+                resetWeatherParticle(wp, spanXZ, isRain, isEmbers, randomY = false)
+            }
+        }
+        if (isRain && rng.nextFloat() < dt * 0.55f) {
+            spawnLensDroplet(isMuddy = false)
+        }
+    }
+
+    private fun resetWeatherParticle(
+        wp: WeatherParticle,
+        spanXZ: Float,
+        isRain: Boolean,
+        isEmbers: Boolean,
+        randomY: Boolean
+    ) {
+        wp.x = camLookX + (rng.nextFloat() * 2f - 1f) * spanXZ
+        wp.z = camLookZ + (rng.nextFloat() * 2f - 1f) * spanXZ
+        wp.phase = rng.nextFloat() * 6.28f
+        if (isRain) {
+            wp.y = if (randomY) camLookY - 2f + rng.nextFloat() * 17f else camLookY + 14f + rng.nextFloat() * 3f
+            wp.vx = -1.6f
+            wp.vy = -19.5f - rng.nextFloat() * 4.5f
+            wp.vz = 0.8f
+            wp.size = 0.65f + rng.nextFloat() * 0.35f
+            wp.alpha = 0.36f + rng.nextFloat() * 0.22f
+        } else if (isEmbers) {
+            wp.y = if (randomY) camLookY - 2f + rng.nextFloat() * 15f else camLookY - 2f + rng.nextFloat() * 2f
+            wp.vx = (rng.nextFloat() - 0.5f) * 1.8f
+            wp.vy = 1.6f + rng.nextFloat() * 2.4f
+            wp.vz = (rng.nextFloat() - 0.5f) * 1.8f
+            wp.size = 0.14f + rng.nextFloat() * 0.14f
+            wp.alpha = 0.58f + rng.nextFloat() * 0.32f
+        } else {
+            wp.y = if (randomY) camLookY - 1f + rng.nextFloat() * 12f else camLookY + rng.nextFloat() * 9f
+            wp.vx = 0.6f + (rng.nextFloat() - 0.5f) * 0.8f
+            wp.vy = 0.15f + (rng.nextFloat() - 0.5f) * 0.45f
+            wp.vz = (rng.nextFloat() - 0.5f) * 0.8f
+            wp.size = 0.14f + rng.nextFloat() * 0.16f
+            wp.alpha = 0.28f + rng.nextFloat() * 0.26f
+        }
+    }
+
+    private fun updateLensDroplets(dt: Float) {
+        for (d in lensDroplets) {
+            if (!d.active) continue
+            d.life += dt
+            d.y -= d.speedY * dt * (0.35f + d.life * 0.25f)
+            if (d.life >= d.maxLife || d.y < -0.05f) {
+                d.active = false
             }
         }
     }

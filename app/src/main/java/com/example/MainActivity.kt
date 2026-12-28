@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -88,9 +89,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.statusBars())
+        // Defer system bar hiding until after the first layout/draw pass to avoid stalling initial SurfaceSyncGroup.
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            }
+        }
 
         setContent {
             FierroBarroTheme {
@@ -156,19 +162,27 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
             hudFlow.value = snap
         }
     }
-    var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+    val glViewHolder = remember { object { var view: GLSurfaceView? = null } }
+    var mountGl by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        // Let the first Compose frame complete its ViewRootImpl sync before starting audio and EGL surfaces.
+        withFrameNanos {}
+        delay(120L)
+        mountGl = true
+        audio.start()
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        audio.start()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    glViewRef?.onPause()
+                    glViewHolder.view?.onPause()
                     audio.updateEngine(0.15f, false, 0f)
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    glViewRef?.onResume()
+                    glViewHolder.view?.onResume()
                 }
                 else -> Unit
             }
@@ -176,7 +190,7 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            glViewRef?.onPause()
+            glViewHolder.view?.onPause()
             audio.release()
         }
     }
@@ -207,7 +221,7 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
         activeProfile?.strapsLevel
     ) {
         if (screen != AppScreen.RACE && activeProfile != null) {
-            val view = glViewRef
+            val view = glViewHolder.view
             if (view != null) {
                 view.queueEvent { engine.setupGarageShowcase(activeProfile) }
             } else {
@@ -220,7 +234,7 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
         engine.input.throttle = 0f
         engine.input.brake = 0f
         engine.input.steer = 0f
-        val view = glViewRef
+        val view = glViewHolder.view
         if (view != null) {
             view.queueEvent { engine.startRace(profile, trackId) }
         } else {
@@ -230,19 +244,21 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(IronVoid)) {
-        // Persistent live OpenGL ES 3D Viewport
-        AndroidView(
-            factory = { ctx ->
-                GLSurfaceView(ctx).apply {
-                    setEGLContextClientVersion(2)
-                    preserveEGLContextOnPause = true
-                    setRenderer(TruckRenderer(engine))
-                    renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    glViewRef = this
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Persistent live OpenGL ES 3D Viewport (mounted after the initial frame sync)
+        if (mountGl) {
+            AndroidView(
+                factory = { ctx ->
+                    GLSurfaceView(ctx).apply {
+                        setEGLContextClientVersion(2)
+                        preserveEGLContextOnPause = true
+                        setRenderer(TruckRenderer(ctx.applicationContext, engine))
+                        renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        glViewHolder.view = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         when (val state = profileState) {
             is UiState.Loading -> {
@@ -334,24 +350,24 @@ private fun AuthenticatedGameHost(uid: String, displayName: String) {
                         hud = hudSnapshot,
                         input = engine.input,
                         onPauseToggle = {
-                            glViewRef?.queueEvent { engine.togglePause() }
+                            glViewHolder.view?.queueEvent { engine.togglePause() }
                         },
                         onRecoverTruck = {
-                            glViewRef?.queueEvent { engine.recoverPlayerTruck() }
+                            glViewHolder.view?.queueEvent { engine.recoverPlayerTruck() }
                         },
                         onRestart = { launchRace(profile, selectedTrackId) },
                         onGoUpgrades = {
                             engine.input.throttle = 0f
                             engine.input.brake = 0f
                             engine.input.steer = 0f
-                            glViewRef?.queueEvent { engine.setupGarageShowcase(profile) }
+                            glViewHolder.view?.queueEvent { engine.setupGarageShowcase(profile) }
                             vm.navigateTo(AppScreen.UPGRADES)
                         },
                         onExitGarage = {
                             engine.input.throttle = 0f
                             engine.input.brake = 0f
                             engine.input.steer = 0f
-                            glViewRef?.queueEvent { engine.setupGarageShowcase(profile) }
+                            glViewHolder.view?.queueEvent { engine.setupGarageShowcase(profile) }
                             vm.navigateTo(AppScreen.GARAGE)
                         }
                     )
