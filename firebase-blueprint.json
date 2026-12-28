@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Perfil del conductor de Fierro & Barro con saldo, camiones, mejoras y récords sincronizados.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID de Firebase Auth del propietario."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nombre visible del piloto."
+        },
+        "cash": {
+          "type": "integer",
+          "description": "Dinero disponible en la cuenta del jugador."
+        },
+        "equippedTruckId": {
+          "type": "string",
+          "enum": ["vulkan_4x4", "titan_6x4", "bufalo_v8"]
+        },
+        "unlockedTruckIds": {
+          "type": "array",
+          "description": "Lista acotada de camiones desbloqueados."
+        },
+        "equippedCargoId": {
+          "type": "string",
+          "enum": ["madera", "barriles", "generadores", "maquinaria"]
+        },
+        "unlockedCargoIds": {
+          "type": "array",
+          "description": "Lista acotada de mercancías desbloqueadas."
+        },
+        "engineLevel": { "type": "integer" },
+        "suspensionLevel": { "type": "integer" },
+        "tiresLevel": { "type": "integer" },
+        "brakesLevel": { "type": "integer" },
+        "chassisLevel": { "type": "integer" },
+        "strapsLevel": { "type": "integer" },
+        "railsLevel": { "type": "integer" },
+        "insuranceLevel": { "type": "integer" },
+        "totalRaces": { "type": "integer" },
+        "totalWins": { "type": "integer" },
+        "bestPayout": { "type": "integer" },
+        "bestTimeCanteraMs": { "type": "integer" },
+        "bestTimePantanoMs": { "type": "integer" },
+        "bestTimeRefineriaMs": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de creación establecida por FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización establecida por FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "cash",
+        "equippedTruckId",
+        "unlockedTruckIds",
+        "equippedCargoId",
+        "unlockedCargoIds",
+        "engineLevel",
+        "suspensionLevel",
+        "tiresLevel",
+        "brakesLevel",
+        "chassisLevel",
+        "strapsLevel",
+        "railsLevel",
+        "insuranceLevel",
+        "totalRaces",
+        "totalWins",
+        "bestPayout",
+        "bestTimeCanteraMs",
+        "bestTimePantanoMs",
+        "bestTimeRefineriaMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaceRecord": {
+      "title": "RaceRecord",
+      "description": "Registro inmutable de una carrera completada con métricas de carga y pago.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackId": { "type": "string", "enum": ["cantera", "pantano", "refineria"] },
+        "truckId": { "type": "string", "enum": ["vulkan_4x4", "titan_6x4", "bufalo_v8"] },
+        "cargoId": { "type": "string", "enum": ["madera", "barriles", "generadores", "maquinaria"] },
+        "placement": { "type": "integer" },
+        "timeMs": { "type": "integer" },
+        "cargoInitial": { "type": "integer" },
+        "cargoDelivered": { "type": "integer" },
+        "rollovers": { "type": "integer" },
+        "grossPayout": { "type": "integer" },
+        "cargoLossPenalty": { "type": "integer" },
+        "netPayout": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de la carrera establecida por FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "trackId",
+        "truckId",
+        "cargoId",
+        "placement",
+        "timeMs",
+        "cargoInitial",
+        "cargoDelivered",
+        "rollovers",
+        "grossPayout",
+        "cargoLossPenalty",
+        "netPayout",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Perfil privado de garaje y progreso del jugador."
+    },
+    "/users/{userId}/races/{raceId}": {
+      "schema": { "$ref": "#/entities/RaceRecord" },
+      "description": "Historial de carreras completadas por el jugador."
+    }
+  }
+}

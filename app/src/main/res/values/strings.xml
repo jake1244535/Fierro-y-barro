@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Fierro &amp; Barro</string>
+    <string name="tagline">CARRERAS INDUSTRIALES · FÍSICA DE CARGA 3D</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="signing_in">Conectando con tu cuenta...</string>
+    <string name="sign_out">Salir</string>
+    <string name="race_now">CORRER</string>
+    <string name="garage_title">GARAJE</string>
+    <string name="circuits_title">CIRCUITOS</string>
+    <string name="upgrades_truck">CAMIÓN</string>
+    <string name="upgrades_cargo">MERCANCÍA</string>
+    <string name="history_title">HISTORIAL</string>
+    <string name="accelerate">ACELERAR</string>
+    <string name="brake">FRENO</string>
+    <string name="recover_truck">ENDERECER</string>
+    <string name="pause">PAUSA</string>
+    <string name="resume">CONTINUAR</string>
+    <string name="restart">REINICIAR</string>
+    <string name="exit_to_garage">AL GARAJE</string>
+    <string name="rematch">REVANCHA</string>
+    <string name="go_upgrades">MEJORAR</string>
+    <string name="retry">Reintentar</string>
+    <string name="loading_cloud">Sincronizando garaje en la nube...</string>
+</resources>

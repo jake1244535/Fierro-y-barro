@@ -1,0 +1,175 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isLevel(value) {
+      return value is int && value >= 1 && value <= 5;
+    }
+
+    function isValidTruckId(value) {
+      return value is string && value in ['vulkan_4x4', 'titan_6x4', 'bufalo_v8'];
+    }
+
+    function isValidCargoId(value) {
+      return value is string && value in ['madera', 'barriles', 'generadores', 'maquinaria'];
+    }
+
+    function isValidTrackId(value) {
+      return value is string && value in ['cantera', 'pantano', 'refineria'];
+    }
+
+    function isValidPlayerProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.cash is int && data.cash >= 0 && data.cash <= 99999999 &&
+             isValidTruckId(data.equippedTruckId) &&
+             data.unlockedTruckIds is list && data.unlockedTruckIds.size() >= 1 && data.unlockedTruckIds.size() <= 5 &&
+             data.unlockedTruckIds.hasOnly(['vulkan_4x4', 'titan_6x4', 'bufalo_v8']) &&
+             isValidCargoId(data.equippedCargoId) &&
+             data.unlockedCargoIds is list && data.unlockedCargoIds.size() >= 1 && data.unlockedCargoIds.size() <= 6 &&
+             data.unlockedCargoIds.hasOnly(['madera', 'barriles', 'generadores', 'maquinaria']) &&
+             isLevel(data.engineLevel) &&
+             isLevel(data.suspensionLevel) &&
+             isLevel(data.tiresLevel) &&
+             isLevel(data.brakesLevel) &&
+             isLevel(data.chassisLevel) &&
+             isLevel(data.strapsLevel) &&
+             isLevel(data.railsLevel) &&
+             isLevel(data.insuranceLevel) &&
+             data.totalRaces is int && data.totalRaces >= 0 && data.totalRaces <= 100000 &&
+             data.totalWins is int && data.totalWins >= 0 && data.totalWins <= 100000 &&
+             data.bestPayout is int && data.bestPayout >= 0 && data.bestPayout <= 10000000 &&
+             data.bestTimeCanteraMs is int && data.bestTimeCanteraMs >= 0 && data.bestTimeCanteraMs <= 3600000 &&
+             data.bestTimePantanoMs is int && data.bestTimePantanoMs >= 0 && data.bestTimePantanoMs <= 3600000 &&
+             data.bestTimeRefineriaMs is int && data.bestTimeRefineriaMs >= 0 && data.bestTimeRefineriaMs <= 3600000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRaceRecord(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidTrackId(data.trackId) &&
+             isValidTruckId(data.truckId) &&
+             isValidCargoId(data.cargoId) &&
+             data.placement is int && data.placement >= 1 && data.placement <= 4 &&
+             data.timeMs is int && data.timeMs >= 1000 && data.timeMs <= 3600000 &&
+             data.cargoInitial is int && data.cargoInitial >= 1 && data.cargoInitial <= 12 &&
+             data.cargoDelivered is int && data.cargoDelivered >= 0 && data.cargoDelivered <= data.cargoInitial &&
+             data.rollovers is int && data.rollovers >= 0 && data.rollovers <= 100 &&
+             data.grossPayout is int && data.grossPayout >= 0 && data.grossPayout <= 1000000 &&
+             data.cargoLossPenalty is int && data.cargoLossPenalty >= 0 && data.cargoLossPenalty <= 1000000 &&
+             data.netPayout is int && data.netPayout >= 0 && data.netPayout <= 1000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'cash',
+                         'equippedTruckId', 'unlockedTruckIds',
+                         'equippedCargoId', 'unlockedCargoIds',
+                         'engineLevel', 'suspensionLevel', 'tiresLevel', 'brakesLevel', 'chassisLevel',
+                         'strapsLevel', 'railsLevel', 'insuranceLevel',
+                         'totalRaces', 'totalWins', 'bestPayout',
+                         'bestTimeCanteraMs', 'bestTimePantanoMs', 'bestTimeRefineriaMs',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'cash',
+                         'equippedTruckId', 'unlockedTruckIds',
+                         'equippedCargoId', 'unlockedCargoIds',
+                         'engineLevel', 'suspensionLevel', 'tiresLevel', 'brakesLevel', 'chassisLevel',
+                         'strapsLevel', 'railsLevel', 'insuranceLevel',
+                         'totalRaces', 'totalWins', 'bestPayout',
+                         'bestTimeCanteraMs', 'bestTimePantanoMs', 'bestTimeRefineriaMs',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPlayerProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidPlayerProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Garage upgrade, unlock or equip
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'cash', 'equippedTruckId', 'unlockedTruckIds',
+                           'equippedCargoId', 'unlockedCargoIds',
+                           'engineLevel', 'suspensionLevel', 'tiresLevel', 'brakesLevel', 'chassisLevel',
+                           'strapsLevel', 'railsLevel', 'insuranceLevel',
+                           'updatedAt'
+                         ]) ||
+                         // Action 2: Race completion payout & records
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'cash', 'totalRaces', 'totalWins', 'bestPayout',
+                           'bestTimeCanteraMs', 'bestTimePantanoMs', 'bestTimeRefineriaMs',
+                           'updatedAt'
+                         ]) ||
+                         // Action 3: Display name sync
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /races/{raceId} {
+        allow get: if isOwner(userId) && isValidId(raceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(raceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'trackId', 'truckId', 'cargoId',
+                           'placement', 'timeMs', 'cargoInitial', 'cargoDelivered',
+                           'rollovers', 'grossPayout', 'cargoLossPenalty', 'netPayout',
+                           'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'trackId', 'truckId', 'cargoId',
+                           'placement', 'timeMs', 'cargoInitial', 'cargoDelivered',
+                           'rollovers', 'grossPayout', 'cargoLossPenalty', 'netPayout',
+                           'createdAt'
+                         ]) &&
+                         isValidRaceRecord(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(raceId);
+      }
+    }
+  }
+}

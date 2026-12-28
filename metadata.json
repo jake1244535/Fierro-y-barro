@@ -1,0 +1,6 @@
+{
+  "name": "Fierro & Barro",
+  "description": "Juego 3D de carreras de camiones industriales con físicas de suspensión, vuelcos, carga dinámica, rivales IA, mejoras y guardado en la nube.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
