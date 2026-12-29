@@ -47,6 +47,17 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Configure Firebase
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::Add the contents of google-services.json as the GOOGLE_SERVICES_JSON Actions secret."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          python3 -c 'import json; config=json.load(open("app/google-services.json")); assert any(o.get("client_type") == 3 for c in config.get("client", []) for o in c.get("oauth_client", [])), "google-services.json must include a web OAuth client (client_type 3)"'
+
       - name: Build Debug APK
         run: |
           chmod +x gradlew
